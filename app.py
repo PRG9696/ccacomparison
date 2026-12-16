@@ -118,4 +118,77 @@ if df_base is not None and df_new is not None:
             "left_only": "Only in Baseline",
             "right_only": "Only in Comparison"
         }
-        merged["Status"] = merged["_
+        merged["Status"] = merged["_merge"].map(status_map)
+        merged.drop(columns=["_merge"], inplace=True)
+
+        merged["Baseline_Price_U"] = merged["Baseline_Price_U"].fillna(0.0)
+        merged["New_Price_U"] = merged["New_Price_U"].fillna(0.0)
+        merged["Price_Diff"] = merged["New_Price_U"] - merged["Baseline_Price_U"]
+        merged["Diff_%"] = merged.apply(
+            lambda r: ((r["Price_Diff"] / r["Baseline_Price_U"]) * 100)
+            if r["Baseline_Price_U"] != 0 else 0.0,
+            axis=1
+        )
+
+        # Rename Column D back to its actual header name for clarity
+        merged.rename(columns={"Item_Col_D": f"{base_d_name} (Col D)"}, inplace=True)
+
+        # --- 3. Summary Metrics ---
+        st.subheader("📊 Price Difference Summary")
+        matched_df = merged[merged["Status"] == "Matched"]
+        total_base = matched_df["Baseline_Price_U"].sum()
+        total_new = matched_df["New_Price_U"].sum()
+        net_diff = total_new - total_base
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Baseline Total (Matched)", f"RM {total_base:,.2f}")
+        m2.metric("Comparison Total (Matched)", f"RM {total_new:,.2f}", delta=f"{net_diff:+,.2f}", delta_color="inverse")
+        m3.metric("Price Increased", int((matched_df["Price_Diff"] > 0).sum()))
+        m4.metric("Price Decreased", int((matched_df["Price_Diff"] < 0).sum()))
+
+        # --- 4. Filter & Display ---
+        filter_opt = st.radio(
+            "Filter Rows:",
+            ["All", "Differences Only (Price Changed)", "Price Increased", "Price Decreased", "Unmatched"],
+            horizontal=True
+        )
+
+        view_df = merged.copy()
+        if filter_opt == "Differences Only (Price Changed)":
+            view_df = view_df[view_df["Price_Diff"] != 0]
+        elif filter_opt == "Price Increased":
+            view_df = view_df[view_df["Price_Diff"] > 0]
+        elif filter_opt == "Price Decreased":
+            view_df = view_df[view_df["Price_Diff"] < 0]
+        elif filter_opt == "Unmatched":
+            view_df = view_df[view_df["Status"] != "Matched"]
+
+        def highlight_diff(val):
+            if pd.isna(val) or val == 0:
+                return ""
+            return "background-color: #ffcccc; color: black;" if val > 0 else "background-color: #ccffcc; color: black;"
+
+        styled_df = (
+            view_df.style
+            .map(highlight_diff, subset=["Price_Diff", "Diff_%"])
+            .format({
+                "Baseline_Price_U": "RM {:,.2f}",
+                "New_Price_U": "RM {:,.2f}",
+                "Price_Diff": "RM {:+,.2f}",
+                "Diff_%": "{:+.2f}%"
+            })
+        )
+
+        st.dataframe(styled_df, use_container_width=True, height=450)
+
+        # --- 5. Export to Excel ---
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            merged.to_excel(writer, index=False, sheet_name="CCA_Price_Diff")
+
+        st.download_button(
+            label="📥 Download Comparison Result (.xlsx)",
+            data=output.getvalue(),
+            file_name="CCA_Transport_Comparison_ColD_ColU.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
